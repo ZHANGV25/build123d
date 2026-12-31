@@ -26,7 +26,6 @@ license:
 
 """
 
-import math
 import tempfile
 import warnings
 import webbrowser
@@ -41,7 +40,6 @@ import requests
 from anytree import PreOrderIter
 from nanocct.APIHeaderSection import APIHeaderSection_MakeHeader
 from nanocct.BinTools import BinTools_FormatVersion
-from nanocct.BRepMesh import BRepMesh_IncrementalMesh
 from nanocct.IFSelect import IFSelect_ReturnStatus
 from nanocct.IGESControl import IGESControl_Controller
 from nanocct.Interface import Interface_Static
@@ -66,16 +64,14 @@ from nanocct.XSControl import XSControl_WorkSession
 from nanocct.BinTools import BinTools
 from nanocct.BRepTools import BRepTools
 from nanocct.STEPCAFControl import STEPCAFControl_Writer
-from nanocct.BRep import BRep_Tool
-from nanocct.Poly import Poly_MergeNodesTool
 from nanocct.RWStl import RWStl
-from nanocct.TopLoc import TopLoc_Location
 
 from threejs_materials import PbrProperties, inject_materials
 
 from build123d.build_constants import UNITS_PER_METER
 from build123d.build_enums import PrecisionMode, Unit
-from build123d.geometry import TOLERANCE, Location
+from build123d.geometry import Location
+from build123d.mesher import Mesher
 from build123d.topology import Compound, Curve, Part, Shape, Sketch
 
 
@@ -566,32 +562,17 @@ def export_stl(
     if not output_path.parent.is_dir():
         raise FileNotFoundError(output_path.parent)
 
-    mesh = BRepMesh_IncrementalMesh(
-        to_export.wrapped, tolerance, True, angular_tolerance, True
-    )
-    mesh.Perform()
-
-    # The mesher collapses one side of a triangle at every pole, apex and ball
-    # corner. Merging the coincident nodes drops those triangles, which would
-    # otherwise leave open edges in the file
-    merger = Poly_MergeNodesTool(math.pi, TOLERANCE)
-    loc = TopLoc_Location()
-    for face in to_export.faces():
-        triangulation = BRep_Tool.Triangulation_s(face.wrapped, loc)
-        if triangulation is not None:
-            merger.AddTriangulation(
-                triangulation,
-                loc.Transformation(),
-                face.wrapped.Orientation() == ta.TopAbs_REVERSED,
-            )
-    if merger.NbElements() == 0:
+    # One merged triangulation, as for 3MF: without the merge the triangles
+    # the mesher collapses at a pole or an apex leave open edges in the file
+    merged, _ = Mesher._merged_triangulation(to_export, tolerance, angular_tolerance)
+    if merged is None:
         return False
 
     if ascii_format:
-        written, text = RWStl.WriteAscii_s(merger.Result())
+        written, text = RWStl.WriteAscii_s(merged)
         content = text.encode("ascii")
     else:
-        written, content = RWStl.WriteBinary_s(merger.Result())
+        written, content = RWStl.WriteBinary_s(merged)
     if written:
         output_path.write_bytes(content)
     return written
